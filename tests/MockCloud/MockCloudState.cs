@@ -14,6 +14,9 @@ public sealed record MockUser(Guid Id, string DisplayName, string Upn)
 
     /// <summary>The OneDrive exists but SharePoint has locked it, as it does for some blocked or unlicensed accounts.</summary>
     public bool DriveLocked { get; set; }
+
+    /// <summary>The OneDrive works, but Graph finds no built-in Documents folder in it.</summary>
+    public bool DocumentsMissing { get; set; }
     public string DriveId => "drive-" + Id.ToString("N");
 }
 
@@ -135,6 +138,18 @@ public sealed class MockCloudState
 
     public MockItem? Child(string parentId, string name) =>
         Items.Values.FirstOrDefault(i => i.ParentId == parentId && i.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Where an item's parent is, the way Graph writes it: "/drives/{id}/root:/Dokumente/Scans".</summary>
+    public string ParentPath(MockItem item)
+    {
+        var names = new List<string>();
+        for (var at = item.ParentId; at is not null && Items.TryGetValue(at, out var parent) && parent.ParentId is not null; at = parent.ParentId)
+        {
+            names.Insert(0, Uri.EscapeDataString(parent.Name));
+        }
+
+        return $"/drives/{item.DriveId}/root:" + string.Concat(names.Select(n => "/" + n));
+    }
 
     public IEnumerable<MockItem> Children(string parentId) => Items.Values.Where(i => i.ParentId == parentId);
 

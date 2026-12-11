@@ -77,6 +77,9 @@ namespace ScanRelay.Core.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("Note")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("OriginalFileName")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -92,6 +95,9 @@ namespace ScanRelay.Core.Data.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<string>("UploadedFileName")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UploadedFolder")
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");

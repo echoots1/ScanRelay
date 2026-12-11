@@ -183,8 +183,7 @@ public sealed class JobPipeline(
                 }
                 catch (CloudException e)
                 {
-                    var reason = e.Status == 404 ? "The owner has no OneDrive, or it could not be found. " + e.Message : e.Message;
-                    await FinishAsync(db, job, null, reason, ct);
+                    await FinishAsync(db, job, null, e.Message, ct);
                     return;
                 }
             }
@@ -195,24 +194,31 @@ public sealed class JobPipeline(
         }
     }
 
-    /// <summary>Tries a failed job again. Available while its file is still in Store.</summary>
-    public async Task<string?> RerunAsync(Guid jobId, Actor actor, CancellationToken ct = default)
+    /// <summary>
+    /// Sends a job's file again, without a new scan. Available while the file is still in Store.
+    /// A failed job is tried again. An uploaded job is uploaded once more, as a second copy, for when
+    /// the first one went somewhere it should not have, or has been lost since.
+    /// </summary>
+    public async Task<string?> ResendAsync(Guid jobId, Actor actor, CancellationToken ct = default)
     {
+        bool again;
         await using (var db = await factory.CreateDbContextAsync(ct))
         {
             var job = await db.Jobs.FindAsync([jobId], ct);
             if (job is null) return "That job no longer exists.";
-            if (job.Status != JobStatus.Failed) return "Only a failed job can be re-run.";
-            if (job.FileDeletedUtc is not null || !File.Exists(StorePath(job))) return "The file is no longer on the server, so the job cannot be re-run.";
+            if (job.Status is not (JobStatus.Failed or JobStatus.Uploaded)) return "This job is still being sent.";
+            if (_inProgress.ContainsKey(jobId)) return "This job is being sent right now.";
+            if (job.FileDeletedUtc is not null || !File.Exists(StorePath(job))) return "The file is no longer on the server, so the job cannot be resent.";
+            again = job.Status == JobStatus.Uploaded;
 
             // The person may have been added since the scan was made.
             job.PersonId ??= await KnownPersonAsync(db, job.FolderName, ct);
 
-            // An earlier attempt may have reached OneDrive even though we never heard back.
-            if (job.DriveItemId?.Split('|') is [var driveId, var itemId] && await SafeExistsAsync(driveId, itemId, ct))
+            // An earlier attempt at a failed job may have reached OneDrive even though we never heard back.
+            if (!again && job.DriveItemId?.Split('|') is [var driveId, var itemId] && await SafeExistsAsync(driveId, itemId, ct))
             {
-                await FinishAsync(db, job, new UploadedItem(driveId, itemId, job.UploadedFileName ?? ""), null, ct);
-                await audit.WriteAsync(actor, "Job re-run", job.Id.ToString(), "Already in OneDrive", ct);
+                await FinishAsync(db, job, new UploadedItem(driveId, itemId, job.UploadedFileName ?? "", job.UploadedFolder, job.Note), null, ct);
+                await audit.WriteAsync(actor, "Job resent", job.Id.ToString(), "Already in OneDrive", ct);
                 return null;
             }
 
@@ -220,10 +226,12 @@ public sealed class JobPipeline(
             job.Error = null;
             job.FinishedUtc = null;
             job.UploadedFileName = null;
+            job.UploadedFolder = null;
+            job.Note = null;
             await db.SaveChangesAsync(ct);
         }
 
-        await audit.WriteAsync(actor, "Job re-run", jobId.ToString(), ct: ct);
+        await audit.WriteAsync(actor, "Job resent", jobId.ToString(), again ? "A second copy of a job that had been uploaded" : null, ct);
         await ProcessAsync(jobId, ct);
         return null;
     }
@@ -293,6 +301,8 @@ public sealed class JobPipeline(
             job.Error = null;
             job.DriveItemId = item.DriveId + "|" + item.ItemId;
             if (item.Name.Length > 0) job.UploadedFileName = item.Name;
+            job.UploadedFolder = item.Folder;
+            job.Note = item.Note;
         }
         else
         {
@@ -306,16 +316,23 @@ public sealed class JobPipeline(
         // Logs record who, when, size and result. Never file contents.
         if (item is not null)
         {
-            logger.LogInformation("Job {Job} uploaded for {Person}, {Size} bytes", job.Id, job.PersonId, job.SizeBytes);
+            logger.LogInformation("Job {Job} uploaded for {Person} to {Folder}, {Size} bytes", job.Id, job.PersonId, job.UploadedFolder, job.SizeBytes);
+            if (item.Note is null) return;
+
+            // Delivered, but not to where the settings say. An admin should hear of it, as nothing else will tell them.
+            logger.LogWarning("Job {Job} for {Person} did not go to the usual folder: {Note}", job.Id, job.PersonId, item.Note);
+            await alerts.RaiseAsync(AlertKind.ScanElsewhere, $"Scan for {await WhoAsync(db, job, ct)} at {job.DetectedUtc:u}: {item.Note}", ct);
         }
         else
         {
             logger.LogWarning("Job {Job} failed for folder {Folder}, {Size} bytes: {Reason}", job.Id, job.FolderName, job.SizeBytes, error);
             if (error == TestScanMessage) return;
-            var who = job.PersonId is { } id ? (await db.People.FindAsync([id], ct))?.DisplayName ?? id.ToString() : $"folder \"{job.FolderName}\"";
-            await alerts.RaiseAsync(AlertKind.ScanFailed, $"Scan for {who} at {job.DetectedUtc:u}: {error}", ct);
+            await alerts.RaiseAsync(AlertKind.ScanFailed, $"Scan for {await WhoAsync(db, job, ct)} at {job.DetectedUtc:u}: {error}", ct);
         }
     }
+
+    private static async Task<string> WhoAsync(ScanRelayDbContext db, Job job, CancellationToken ct) =>
+        job.PersonId is { } id ? (await db.People.FindAsync([id], ct))?.DisplayName ?? id.ToString() : $"folder \"{job.FolderName}\"";
 
     private static bool OpensExclusively(string path)
     {

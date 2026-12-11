@@ -13,6 +13,9 @@ public enum AlertKind
     PrinterUnreachable,
     CertificateExpiring,
     UpdateAvailable,
+
+    /// <summary>A scan was delivered, but not to the folder in the settings.</summary>
+    ScanElsewhere,
 }
 
 /// <summary>
@@ -95,12 +98,14 @@ public sealed class AlertService(SettingsStore settings, ICloud cloud, TimeProvi
     {
         var (one, many, where) = kind switch
         {
-            AlertKind.ScanFailed => ("A scan failed", "scans failed", "Open Jobs in the admin screen to read the error and re-run."),
+            AlertKind.ScanFailed => ("A scan failed", "scans failed", "Open Jobs in the admin screen to read the error. Once the cause is fixed, press Resend there: no new scan is needed."),
+            AlertKind.ScanElsewhere => ("A scan was saved in a different folder", "scans were saved in a different folder", "The scans are in their owners' OneDrive, but not in the folder from Settings. Open Jobs in the admin screen to read why. Once the cause is fixed, Send again puts a copy in the usual folder."),
             AlertKind.PushFailed => ("A push to a printer failed", "pushes to printers failed", "Open Runs in the admin screen to read the error and re-run."),
             AlertKind.ChangeGuard => ("A sync was stopped by the change guard", "syncs were stopped by the change guard", "Open Runs in the admin screen to approve or cancel."),
             AlertKind.PrinterUnreachable => ("A printer has been unreachable for 24 hours", "printers have been unreachable for 24 hours", "Open Printers in the admin screen to test the connection."),
             AlertKind.CertificateExpiring => ("A certificate expires soon", "certificates expire soon", "Renew it before it expires."),
-            _ => ("An update is available", "updates are available", ""),
+            AlertKind.UpdateAvailable => ("An update is available", "updates are available", ""),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
         var subject = "ScanRelay: " + (lines.Count == 1 ? one : $"{lines.Count} {many}");
         var body = new StringBuilder();

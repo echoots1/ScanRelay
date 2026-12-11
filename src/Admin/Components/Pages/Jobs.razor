@@ -4,7 +4,7 @@
 
 <PageTitle>Jobs · ScanRelay</PageTitle>
 <h1>Jobs</h1>
-<p class="lead">Every scan is a job. Find a scan, read its error, and re-run it while its file is still on the server.</p>
+<p class="lead">Every scan is a job. Find a scan, see where it went or read its error, and resend it while its file is still on the server. No new scan is needed.</p>
 <Messages Notice="@Notice" Error="@Error" />
 
 <div class="toolbar">
@@ -17,7 +17,7 @@
         </select>
     </label>
     <form @onsubmit="SearchAsync" @onsubmit:preventDefault style="display:flex;gap:8px">
-        <input type="search" @bind="_search" placeholder="Person, file name or error" aria-label="Search" />
+        <input type="search" @bind="_search" placeholder="Person, file name, folder or error" aria-label="Search" />
         <button type="submit">Search</button>
     </form>
     <span class="spacer"></span>
@@ -26,7 +26,7 @@
 
 <div class="table-wrap">
     <table>
-        <thead><tr><th>Time</th><th>Person</th><th class="num">Size</th><th>Status</th><th>File in OneDrive, or error</th><th></th></tr></thead>
+        <thead><tr><th>Time</th><th>Person</th><th class="num">Size</th><th>Status</th><th>Where it went in OneDrive, or error</th><th></th></tr></thead>
         <tbody>
             @if (_jobs.Count == 0)
             {
@@ -42,11 +42,25 @@
                     <td>@(row.Person ?? "Unknown")<div class="muted small wrap">@(row.Person is null ? $"Folder {job.FolderName}" : job.OriginalFileName)</div></td>
                     <td class="num">@Fmt.Size(job.SizeBytes)</td>
                     <td><Badge Text="@b.Text" Kind="@b.Kind" />@if (job.Attempts > 1) { <div class="muted small">@job.Attempts attempts</div> }</td>
-                    <td class="wrap">@(job.Status == JobStatus.Uploaded ? job.UploadedFileName : job.Error)</td>
+                    <td class="wrap">
+                        @if (job.Status == JobStatus.Uploaded)
+                        {
+                            @(job.UploadedFolder is { Length: > 0 } folder ? $"{folder}/{job.UploadedFileName}" : job.UploadedFileName)
+                            @if (job.Note is not null) { <div class="note-warn small">@job.Note</div> }
+                        }
+                        else
+                        {
+                            @job.Error
+                        }
+                    </td>
                     <td class="actions">
                         @if (job.Status == JobStatus.Failed && hasFile)
                         {
-                            <button class="small" disabled="@Busy" @onclick="() => RerunAsync(job.Id)">Re-run</button>
+                            <button class="small" disabled="@Busy" title="Try the upload again with the file kept on the server" @onclick="() => ResendAsync(job.Id, false)">Resend</button>
+                        }
+                        @if (job.Status == JobStatus.Uploaded && hasFile)
+                        {
+                            <button class="small" disabled="@Busy" title="Upload a second copy to OneDrive" @onclick="() => ResendAsync(job.Id, true)">Send again</button>
                         }
                         @if (IsAdmin && hasFile && job.Status is JobStatus.Uploaded or JobStatus.Failed)
                         {
@@ -101,6 +115,8 @@
             query = query.Where(j => people.Contains(j.PersonId)
                 || EF.Functions.Like(j.OriginalFileName, $"%{text}%")
                 || EF.Functions.Like(j.UploadedFileName!, $"%{text}%")
+                || EF.Functions.Like(j.UploadedFolder!, $"%{text}%")
+                || EF.Functions.Like(j.Note!, $"%{text}%")
                 || EF.Functions.Like(j.Error!, $"%{text}%")
                 || EF.Functions.Like(j.FolderName, $"%{text}%"));
         }
@@ -127,5 +143,7 @@
         return ReloadAsync();
     }
 
-    private Task RerunAsync(Guid id) => DoAsync(() => Pipeline.RerunAsync(id, Actor), "The job was re-run. Its new status is shown below.");
+    private Task ResendAsync(Guid id, bool again) => DoAsync(
+        () => Pipeline.ResendAsync(id, Actor),
+        again ? "A second copy was sent. Where it went is shown below." : "The job was sent again. Its new status is shown below.");
 }

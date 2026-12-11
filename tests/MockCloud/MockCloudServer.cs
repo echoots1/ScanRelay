@@ -467,6 +467,7 @@ public sealed partial class MockCloudServer : IAsyncDisposable
                 if (user.DriveLocked) return GraphError(423, "notAllowed", "Access to this site has been blocked. Please contact the administrator to resolve this problem.");
                 if (tail == "drive") return Results.Json(new { id = user.DriveId });
                 if (tail == "drive/root") return Results.Json(ItemJson(State.Root(user.DriveId)));
+                if (tail == "drive/special/documents" && user.DocumentsMissing) return GraphError(404, "itemNotFound", "The resource could not be found.");
                 if (tail == "drive/special/documents") return Results.Json(ItemJson(State.Documents(user.DriveId)));
             }
         }
@@ -624,14 +625,14 @@ public sealed partial class MockCloudServer : IAsyncDisposable
         ["mail"] = u.Mail,
     };
 
-    private static JsonObject ItemJson(MockItem i)
+    private JsonObject ItemJson(MockItem i)
     {
         var json = new JsonObject
         {
             ["id"] = i.Id,
             ["name"] = i.Name,
             ["size"] = i.Content.Length,
-            ["parentReference"] = new JsonObject { ["driveId"] = i.DriveId, ["id"] = i.ParentId },
+            ["parentReference"] = new JsonObject { ["driveId"] = i.DriveId, ["id"] = i.ParentId, ["path"] = State.ParentPath(i) },
         };
         json[i.IsFolder ? "folder" : "file"] = new JsonObject();
         return json;

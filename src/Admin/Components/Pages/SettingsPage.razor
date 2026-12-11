@@ -114,7 +114,7 @@
     <div class="panel">
         <div class="field"><label for="s-files">Keep processed files for, in days</label>
             <input id="s-files" type="number" min="1" max="365" value="@_s.FileRetentionDays" @onchange="e => _s = _s with { FileRetentionDays = Int(e, _s.FileRetentionDays) }" />
-            <div class="hint">Uploaded and failed alike. A failed job can be re-run while its file is kept.</div></div>
+            <div class="hint">Uploaded and failed alike. A job can be resent while its file is kept.</div></div>
         <div class="field"><label for="s-history">Keep job records for, in days</label>
             <input id="s-history" type="number" min="1" max="3650" value="@_s.JobHistoryDays" @onchange="e => _s = _s with { JobHistoryDays = Int(e, _s.JobHistoryDays) }" /></div>
     </div>

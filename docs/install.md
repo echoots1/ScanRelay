@@ -158,7 +158,7 @@ Runs page shows who joined and left at each sync.
 |------|-------|
 | New person | Add them to the Entra group, or add them by hand on the People page |
 | Leaver | Remove them from the group. Their entries are removed and their server folder is deleted once empty. Nothing in their OneDrive is touched. |
-| "My scan never arrived" | Jobs: find the scan, read the error, press Re-run |
+| "My scan never arrived" | Jobs: find the scan. A failed one shows its error, which names the step that failed: fix the cause and press Resend. An uploaded one shows the folder it went to, and a note when that is not the folder from Settings |
 | A printer did not update | Runs: read the error, press Re-run |
 | A sync was stopped by the change guard | Runs: read what it would remove, then Approve or Cancel |
 
