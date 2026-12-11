@@ -283,7 +283,7 @@ public class JobTests
     }
 
     [Fact]
-    public async Task After_the_retries_the_job_fails_and_can_be_rerun_from_the_jobs_page()
+    public async Task After_the_retries_the_job_fails_and_can_be_resent_from_the_jobs_page()
     {
         await using var rig = await Rig.StartAsync();
         var admin = rig.Env.State.AddUser("Alex Admin");
@@ -309,16 +309,99 @@ public class JobTests
         Assert.Equal([admin.Upn], mail.To);
         Assert.Contains("Sam Scanner", mail.Body);
 
-        Assert.Null(await rig.Pipeline.RerunAsync(id, Admin));
+        Assert.Null(await rig.Pipeline.ResendAsync(id, Admin));
 
         var done = Assert.Single(await rig.JobsAsync());
         Assert.Equal(JobStatus.Uploaded, done.Status);
+        Assert.Equal("Dokumente/Scans", done.UploadedFolder);
+        Assert.Null(done.Note);
         Assert.Single(rig.Env.State.Files(sam, "Dokumente/Scans"));
-        Assert.NotNull(await rig.Pipeline.RerunAsync(id, Admin));
     }
 
     [Fact]
-    public async Task Rerunning_a_job_for_someone_added_since_then_delivers_it()
+    public async Task An_uploaded_job_can_be_sent_again_as_a_second_copy()
+    {
+        await using var rig = await Rig.StartAsync();
+        var sam = await rig.AddPersonAsync("Sam Scanner");
+        rig.Drop(sam.Id.ToString(), "scan.pdf", "%PDF-again");
+        await rig.SettleAndRunAsync();
+        var first = Assert.Single(await rig.JobsAsync());
+
+        Assert.Null(await rig.Pipeline.ResendAsync(first.Id, Admin));
+
+        var job = Assert.Single(await rig.JobsAsync());
+        Assert.Equal(JobStatus.Uploaded, job.Status);
+        Assert.Equal(2, job.Attempts);
+        var files = rig.Env.State.Files(sam, "Dokumente/Scans");
+        Assert.Equal(2, files.Count);
+        Assert.Equal(job.UploadedFileName, files[0].Name);
+        Assert.All(files, f => Assert.Equal("%PDF-again", System.Text.Encoding.UTF8.GetString(f.Content)));
+        await using var db = await rig.Env.Get<IDbContextFactory<ScanRelayDbContext>>().CreateDbContextAsync();
+        Assert.Contains(await db.AuditLog.ToListAsync(), a => a.Action == "Job resent" && a.Target == job.Id.ToString() && a.Detail!.Contains("second copy"));
+    }
+
+    [Fact]
+    public async Task A_scan_whose_documents_folder_cannot_be_found_is_saved_elsewhere_and_says_so()
+    {
+        await using var rig = await Rig.StartAsync();
+        var admin = rig.Env.State.AddUser("Alex Admin");
+        var group = rig.Env.State.AddGroup("Admins", admin);
+        rig.Env.State.AddUser("Alerts", "alerts@example.com");
+        await rig.Env.Settings.UpdateAsync(s => s with { AdminGroupId = group.Id, AlertSender = "alerts@example.com" }, Admin);
+        var sam = await rig.AddPersonAsync("Sam Scanner");
+        sam.DocumentsMissing = true;
+        rig.Drop(sam.Id.ToString(), "scan.pdf");
+
+        await rig.SettleAndRunAsync();
+
+        var job = Assert.Single(await rig.JobsAsync());
+        Assert.Equal(JobStatus.Uploaded, job.Status);
+        Assert.Equal(1, job.Attempts);
+        Assert.Equal("Documents/Scans", job.UploadedFolder);
+        Assert.Single(rig.Env.State.Files(sam, "Documents/Scans"));
+        Assert.Contains("Saved in \"Documents/Scans\"", job.Note);
+        Assert.Contains("Could not open the Documents folder", job.Note);
+        Assert.Contains("404", job.Note);
+        var mail = Assert.Single(rig.Env.State.Outbox);
+        Assert.Equal("ScanRelay: A scan was saved in a different folder", mail.Subject);
+        Assert.Contains("Sam Scanner", mail.Body);
+
+        // Once the cause is fixed, sending it again puts a copy where it belongs, and the note goes.
+        sam.DocumentsMissing = false;
+        Assert.Null(await rig.Pipeline.ResendAsync(job.Id, Admin));
+
+        var again = Assert.Single(await rig.JobsAsync());
+        Assert.Equal("Dokumente/Scans", again.UploadedFolder);
+        Assert.Null(again.Note);
+        Assert.Single(rig.Env.State.Files(sam, "Dokumente/Scans"));
+    }
+
+    [Fact]
+    public async Task A_failed_upload_names_the_step_that_failed()
+    {
+        await using var rig = await Rig.StartAsync();
+        var sam = await rig.AddPersonAsync("Sam Scanner");
+        sam.DriveLocked = true;
+        rig.Drop(sam.Id.ToString(), "scan.pdf");
+
+        await rig.SettleAndRunAsync();
+
+        var job = Assert.Single(await rig.JobsAsync());
+        Assert.Equal(JobStatus.Failed, job.Status);
+        Assert.Equal(1, job.Attempts);
+        Assert.StartsWith("Could not open the OneDrive: Access to this site has been blocked.", job.Error);
+        Assert.Contains("(423 notAllowed)", job.Error);
+        Assert.Contains("locked or read-only", job.Error);
+
+        // Fixed, then resent with the same file: no new scan.
+        sam.DriveLocked = false;
+        Assert.Null(await rig.Pipeline.ResendAsync(job.Id, Admin));
+        Assert.Equal(JobStatus.Uploaded, Assert.Single(await rig.JobsAsync()).Status);
+        Assert.Single(rig.Env.State.Files(sam, "Dokumente/Scans"));
+    }
+
+    [Fact]
+    public async Task Resending_a_job_for_someone_added_since_then_delivers_it()
     {
         await using var rig = await Rig.StartAsync();
         var later = rig.Env.State.AddUser("Late Joiner");
@@ -331,7 +414,7 @@ public class JobTests
             await db.SaveChangesAsync();
         }
 
-        Assert.Null(await rig.Pipeline.RerunAsync(id, Admin));
+        Assert.Null(await rig.Pipeline.ResendAsync(id, Admin));
 
         Assert.Single(rig.Env.State.Files(later, "Dokumente/Scans"));
     }
@@ -415,7 +498,7 @@ public class JobTests
         Assert.Equal(2, (await retention.RunAsync()).FilesDeleted);
         Assert.All(jobs, j => Assert.False(File.Exists(rig.Pipeline.StorePath(j))));
         Assert.Equal(2, (await rig.JobsAsync()).Count(j => j.FileDeletedUtc is not null));
-        Assert.Contains("no longer on the server", await rig.Pipeline.RerunAsync(failed.Id, Admin));
+        Assert.Contains("no longer on the server", await rig.Pipeline.ResendAsync(failed.Id, Admin));
 
         rig.Time.Advance(TimeSpan.FromDays(83));
         Assert.Equal(2, (await retention.RunAsync()).JobsDeleted);

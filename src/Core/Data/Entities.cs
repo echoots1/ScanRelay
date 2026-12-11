@@ -120,7 +120,13 @@ public class Job
     /// <summary>The name the file was given in OneDrive.</summary>
     public string? UploadedFileName { get; set; }
 
-    /// <summary>The OneDrive item id, so a re-run does not create a second copy.</summary>
+    /// <summary>The OneDrive folder the file went to, as OneDrive names it, such as "Documents/Scans".</summary>
+    public string? UploadedFolder { get; set; }
+
+    /// <summary>Set on an uploaded job whose file could not go to the folder in the settings and went somewhere else: where, and why.</summary>
+    public string? Note { get; set; }
+
+    /// <summary>The OneDrive item id, so resending a failed job does not create a second copy.</summary>
     public string? DriveItemId { get; set; }
 
     public long SizeBytes { get; set; }
@@ -130,7 +136,7 @@ public class Job
     public DateTime DetectedUtc { get; set; }
     public DateTime? FinishedUtc { get; set; }
 
-    /// <summary>Set when retention deletes the file from Store. Re-run is offered only while this is null.</summary>
+    /// <summary>Set when retention deletes the file from Store. Resend is offered only while this is null.</summary>
     public DateTime? FileDeletedUtc { get; set; }
 }
 

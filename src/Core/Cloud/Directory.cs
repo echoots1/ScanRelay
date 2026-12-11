@@ -7,7 +7,10 @@ public sealed record DirectoryGroup(Guid Id, string DisplayName);
 
 public sealed record DirectoryUser(Guid Id, string DisplayName, string UserPrincipalName, bool Enabled, bool IsGuest, string? Mail = null);
 
-public sealed record UploadedItem(string DriveId, string ItemId, string Name);
+/// <summary>A file that reached OneDrive.</summary>
+/// <param name="Folder">The folder it is in, as OneDrive names it, such as "Documents/Scans". Null when OneDrive did not say.</param>
+/// <param name="Note">Set when the file could not go where the settings say and was put somewhere else: where, and why.</param>
+public sealed record UploadedItem(string DriveId, string ItemId, string Name, string? Folder = null, string? Note = null);
 
 /// <summary>Everything the running service asks of Microsoft 365. Tests replace it or point it at a mock.</summary>
 public interface ICloud
@@ -103,36 +106,145 @@ public sealed class GraphCloud(HttpClient http, InstallConfig install, AppTokenP
         }
     }
 
+    /// <summary>
+    /// Uploads a file to where the settings say. When that is under Documents and the folder cannot be
+    /// used, for a reason that trying again would not cure, the file is not given up on: it goes to a
+    /// folder named Documents at the top of the OneDrive, and failing that to the top itself. The note
+    /// on the result then says where it went and what was wrong with the first place.
+    /// </summary>
     public async Task<UploadedItem> UploadAsync(Guid userId, OneDriveTarget target, string filePath, CancellationToken ct = default)
     {
-        var start = target.UnderDocuments
-            ? await _graph.GetAsync($"users/{userId}/drive/special/documents?$select=id,parentReference", ct)
-            : await _graph.GetAsync($"users/{userId}/drive/root?$select=id,parentReference", ct);
-        var driveId = start["parentReference"]!["driveId"]!.GetValue<string>();
-        var parentId = start["id"]!.GetValue<string>();
+        if (!target.UnderDocuments)
+        {
+            return await UploadToAsync(await RootAsync(userId, ct), target, filePath, ct);
+        }
+
+        var wanted = string.Join('/', ["Documents", .. target.Folders]);
+        CloudException first;
+        try
+        {
+            var documents = await StepAsync(
+                "Could not open the Documents folder of the OneDrive",
+                async () => new Place(await _graph.GetAsync($"users/{userId}/drive/special/documents?$select=id,parentReference", ct), "Documents"));
+            return await UploadToAsync(documents, target, filePath, ct);
+        }
+        catch (CloudException e) when (ElsewhereMightWork(e))
+        {
+            first = e;
+        }
+
+        // When the OneDrive itself cannot be opened, that is the thing to report, and nowhere else in it will work either.
+        var root = await RootAsync(userId, ct);
+        Func<Task<Place>>[] others =
+        [
+            async () => await FolderInAsync(root, "Documents", ct),
+            () => Task.FromResult(root),
+        ];
+        foreach (var other in others)
+        {
+            try
+            {
+                var item = await UploadToAsync(await other(), target, filePath, ct);
+                return item with { Note = $"Saved {(item.Folder is null ? "at the top of the OneDrive" : $"in \"{item.Folder}\"")}, because \"{wanted}\" could not be used. {first.Message}" };
+            }
+            catch (CloudException e) when (ElsewhereMightWork(e))
+            {
+            }
+        }
+
+        throw new CloudException(
+            first.Message + " A folder named Documents at the top of the OneDrive, and the top of the OneDrive itself, were tried as well and could not be used either.",
+            first.Status,
+            first.Code,
+            first);
+    }
+
+    /// <summary>Another folder in the same OneDrive is worth trying only for an error that is about the folder and will not pass by itself.</summary>
+    private static bool ElsewhereMightWork(CloudException e) => !e.IsTransient && e.Status != 507;
+
+    /// <summary>A folder in a OneDrive, and what to call it in messages.</summary>
+    private sealed record Place(string DriveId, string Id, string Label)
+    {
+        public Place(JsonObject item, string label)
+            : this(item["parentReference"]!["driveId"]!.GetValue<string>(), item["id"]!.GetValue<string>(), label)
+        {
+        }
+
+        public string Name => Label.Length == 0 ? "the top of the OneDrive" : $"\"{Label}\"";
+        public Place Under(string id, string name) => new(DriveId, id, Label.Length == 0 ? name : Label + "/" + name);
+    }
+
+    private Task<Place> RootAsync(Guid userId, CancellationToken ct) => StepAsync(
+        "Could not open the OneDrive",
+        async () => new Place(await _graph.GetAsync($"users/{userId}/drive/root?$select=id,parentReference", ct), ""));
+
+    private async Task<Place> FolderInAsync(Place parent, string name, CancellationToken ct) =>
+        parent.Under(await EnsureFolderAsync(parent, name, ct), name);
+
+    private async Task<UploadedItem> UploadToAsync(Place start, OneDriveTarget target, string filePath, CancellationToken ct)
+    {
+        var place = start;
         foreach (var folder in target.Folders)
         {
-            parentId = await EnsureFolderAsync(driveId, parentId, folder, ct);
+            place = await FolderInAsync(place, folder, ct);
         }
 
         var size = new FileInfo(filePath).Length;
-        for (var attempt = 1; attempt <= 200; attempt++)
+        return await StepAsync($"Could not upload the file to {place.Name}", async () =>
         {
-            var name = Settings.FileNaming.WithSuffix(target.BaseName, target.Extension, attempt);
-            try
+            for (var attempt = 1; attempt <= 200; attempt++)
             {
-                var item = size <= SingleCallLimit
-                    ? await UploadSmallAsync(driveId, parentId, name, filePath, ct)
-                    : await UploadLargeAsync(driveId, parentId, name, filePath, size, ct);
-                return new UploadedItem(driveId, item["id"]!.GetValue<string>(), item["name"]?.GetValue<string>() ?? name);
+                var name = Settings.FileNaming.WithSuffix(target.BaseName, target.Extension, attempt);
+                try
+                {
+                    var item = size <= SingleCallLimit
+                        ? await UploadSmallAsync(place.DriveId, place.Id, name, filePath, ct)
+                        : await UploadLargeAsync(place.DriveId, place.Id, name, filePath, size, ct);
+                    return new UploadedItem(place.DriveId, item["id"]!.GetValue<string>(), item["name"]?.GetValue<string>() ?? name, FolderOf(item) ?? (place.Label.Length > 0 ? place.Label : null));
+                }
+                catch (CloudException e) when (e.Status == 409)
+                {
+                    // A file with this name is already there. Try the next number.
+                }
             }
-            catch (CloudException e) when (e.Status == 409)
-            {
-                // A file with this name is already there. Try the next number.
-            }
-        }
 
-        throw new CloudException("Too many files with the same name are already in the folder.");
+            throw new CloudException("Too many files with the same name are already in the folder.", 409);
+        });
+    }
+
+    /// <summary>
+    /// The folder an uploaded file is in, as OneDrive itself names it, so the Jobs page shows where a
+    /// scan really went. Graph gives it as "/drives/{id}/root:/Documents/Scans".
+    /// </summary>
+    private static string? FolderOf(JsonObject item)
+    {
+        if (item["parentReference"]?["path"]?.GetValue<string>() is not { } path) return null;
+        var at = path.IndexOf("root:", StringComparison.Ordinal);
+        if (at < 0) return null;
+        var folder = Uri.UnescapeDataString(path[(at + 5)..]).Trim('/');
+        return folder.Length == 0 ? null : folder;
+    }
+
+    /// <summary>Runs one step of an upload. Its error says which step it was, and what the usual cause is.</summary>
+    private static async Task<T> StepAsync<T>(string what, Func<Task<T>> step)
+    {
+        try
+        {
+            return await step();
+        }
+        catch (CloudException e)
+        {
+            var hint = e switch
+            {
+                { Status: 404, Code: not "itemNotFound" } => " The owner has no OneDrive, or it has not been set up yet: a OneDrive is made the first time its owner opens it.",
+                { Status: 404 } => " The folder is missing, which can happen when Documents has been moved or redirected.",
+                { Status: 423 } or { Code: "notAllowed" } => " The OneDrive is locked or read-only, as it is for a blocked or unlicensed account.",
+                { Status: 507 } or { Code: "quotaLimitReached" } => " The OneDrive is full.",
+                { Status: 401 or 403 } => " ScanRelay was refused. See on the Dashboard that the app still has its Files.ReadWrite.All permission.",
+                _ => "",
+            };
+            throw new CloudException($"{what}: {e.Message}{hint}", e.Status, e.Code, e);
+        }
     }
 
     public async Task<bool> ItemExistsAsync(string driveId, string itemId, CancellationToken ct = default) =>
@@ -159,35 +271,39 @@ public sealed class GraphCloud(HttpClient http, InstallConfig install, AppTokenP
     /// <summary>Graph's address for something inside a folder, by its name.</summary>
     private static string ItemByName(string driveId, string parentId, string name) => $"drives/{driveId}/items/{parentId}:/{Uri.EscapeDataString(name)}";
 
-    private async Task<string> EnsureFolderAsync(string driveId, string parentId, string name, CancellationToken ct)
-    {
-        var existing = await _graph.GetOrNullAsync(ItemByName(driveId, parentId, name) + "?$select=id,folder", ct);
-        if (existing is not null)
+    /// <summary>The id of a folder inside another, made when it is not there.</summary>
+    private Task<string> EnsureFolderAsync(Place parent, string name, CancellationToken ct) => StepAsync(
+        $"Could not find or make the folder \"{name}\" in {parent.Name}",
+        async () =>
         {
-            if (existing["folder"] is null) throw new CloudException($"\"{name}\" exists in OneDrive but is a file, not a folder.");
-            return existing["id"]!.GetValue<string>();
-        }
+            var (driveId, parentId) = (parent.DriveId, parent.Id);
+            var existing = await _graph.GetOrNullAsync(ItemByName(driveId, parentId, name) + "?$select=id,folder", ct);
+            if (existing is not null)
+            {
+                if (existing["folder"] is null) throw new CloudException("Something with that name is already there, and it is a file, not a folder.", 409, "nameAlreadyExists");
+                return existing["id"]!.GetValue<string>();
+            }
 
-        try
-        {
-            var created = await _graph.PostAsync(
-                $"drives/{driveId}/items/{parentId}/children",
-                new JsonObject
-                {
-                    ["name"] = name,
-                    ["folder"] = new JsonObject(),
-                    ["@microsoft.graph.conflictBehavior"] = "fail",
-                },
-                ct);
-            return created["id"]!.GetValue<string>();
-        }
-        catch (CloudException e) when (e.Status == 409)
-        {
-            // Two scans raced to create it. Read the winner.
-            var raced = await _graph.GetAsync(ItemByName(driveId, parentId, name) + "?$select=id", ct);
-            return raced["id"]!.GetValue<string>();
-        }
-    }
+            try
+            {
+                var created = await _graph.PostAsync(
+                    $"drives/{driveId}/items/{parentId}/children",
+                    new JsonObject
+                    {
+                        ["name"] = name,
+                        ["folder"] = new JsonObject(),
+                        ["@microsoft.graph.conflictBehavior"] = "fail",
+                    },
+                    ct);
+                return created["id"]!.GetValue<string>();
+            }
+            catch (CloudException e) when (e.Status == 409)
+            {
+                // Two scans raced to create it. Read the winner.
+                var raced = await _graph.GetAsync(ItemByName(driveId, parentId, name) + "?$select=id", ct);
+                return raced["id"]!.GetValue<string>();
+            }
+        });
 
     private async Task<JsonObject> UploadSmallAsync(string driveId, string parentId, string name, string filePath, CancellationToken ct)
     {

@@ -50,7 +50,7 @@ From another computer, connect to the share as the printer account
 - [ ] Two scans in the same second get different names.
 - [ ] A long scan (50 pages or more) is not uploaded until the printer has finished writing it.
 - [ ] A file larger than 250 MB uploads.
-- [ ] With the server's network cable out, a scan shows as retrying, then Failed, and an alert email arrives. With the cable back, Re-run delivers it.
+- [ ] With the server's network cable out, a scan shows as retrying, then Failed, and an alert email arrives. With the cable back, Resend delivers it.
 - [ ] A scan made while the service is stopped is delivered when it starts.
 - [ ] A file dropped in a folder no person owns shows as Failed with a clear reason.
 - [ ] An Admin can open a scan from the Jobs page, and the audit log records it.

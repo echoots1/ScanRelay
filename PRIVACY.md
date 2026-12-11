@@ -20,7 +20,7 @@ It connects to nothing else. No usage data is collected.
 
 - The names, sign-in names and directory IDs of the people who can scan.
 - A record of each scan: who, when, size, result. Kept for 90 days by default.
-- Each scanned file, for 7 days by default, so a failed upload can be re-run.
+- Each scanned file, for 7 days by default, so an upload can be sent again without a new scan.
 - An audit log of changes made in the admin screen, with who made them.
 - Printer admin sign-ins and the printer account's password, encrypted.
 

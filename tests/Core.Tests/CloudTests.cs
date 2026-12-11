@@ -216,6 +216,67 @@ public class CloudTests
     }
 
     [Fact]
+    public async Task When_scans_under_documents_cannot_be_made_the_file_goes_to_the_top_of_the_onedrive()
+    {
+        await using var env = await TestEnvironment.StartAsync();
+        await env.ConnectAsync();
+        var user = env.State.AddUser("Sam Scanner");
+        var file = Path.Combine(env.Data.Root, "a.pdf");
+        await File.WriteAllTextAsync(file, "x");
+
+        // Something named Scans is in the way in Documents, both the built-in one and one found by name.
+        env.State.AddItem(user.DriveId, env.State.Documents(user.DriveId).Id, "Scans", folder: false);
+        var byName = env.State.AddItem(user.DriveId, env.State.Root(user.DriveId).Id, "Documents", folder: true);
+        env.State.AddItem(user.DriveId, byName.Id, "Scans", folder: false);
+
+        var item = await env.Graph.UploadAsync(user.Id, new OneDriveTarget(true, ["Scans"], "Scan", "pdf"), file);
+
+        Assert.Equal("Scans", item.Folder);
+        Assert.Single(env.State.Files(user, "Scans"));
+        Assert.Contains("Saved in \"Scans\", because \"Documents/Scans\" could not be used.", item.Note);
+        Assert.Contains("Could not find or make the folder \"Scans\" in \"Documents\"", item.Note);
+        Assert.Contains("a file, not a folder", item.Note);
+    }
+
+    [Fact]
+    public async Task When_nowhere_in_the_onedrive_can_be_used_the_first_reason_is_reported()
+    {
+        await using var env = await TestEnvironment.StartAsync();
+        await env.ConnectAsync();
+        var user = env.State.AddUser("Sam Scanner");
+        var file = Path.Combine(env.Data.Root, "a.pdf");
+        await File.WriteAllTextAsync(file, "x");
+        user.DocumentsMissing = true;
+        env.State.AddItem(user.DriveId, env.State.Root(user.DriveId).Id, "Documents", folder: false);
+        env.State.AddItem(user.DriveId, env.State.Root(user.DriveId).Id, "Scans", folder: false);
+
+        var e = await Assert.ThrowsAsync<CloudException>(() => env.Graph.UploadAsync(user.Id, new OneDriveTarget(true, ["Scans"], "Scan", "pdf"), file));
+
+        Assert.StartsWith("Could not open the Documents folder of the OneDrive:", e.Message);
+        Assert.Contains("were tried as well", e.Message);
+        Assert.Equal(404, e.Status);
+        Assert.False(e.IsTransient);
+    }
+
+    [Fact]
+    public async Task A_passing_error_is_not_worked_around()
+    {
+        await using var env = await TestEnvironment.StartAsync();
+        await env.ConnectAsync();
+        var user = env.State.AddUser("Sam Scanner");
+        var file = Path.Combine(env.Data.Root, "a.pdf");
+        await File.WriteAllTextAsync(file, "x");
+        env.State.FailStatus = 500;
+        env.State.FailNextGraphRequests = 1;
+
+        var e = await Assert.ThrowsAsync<CloudException>(() => env.Graph.UploadAsync(user.Id, new OneDriveTarget(true, ["Scans"], "Scan", "pdf"), file));
+
+        Assert.True(e.IsTransient);
+        Assert.Empty(env.State.Files(user, "Scans"));
+        Assert.Empty(env.State.Files(user, "Documents/Scans"));
+    }
+
+    [Fact]
     public async Task Upload_can_go_to_a_folder_outside_documents()
     {
         await using var env = await TestEnvironment.StartAsync();

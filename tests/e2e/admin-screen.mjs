@@ -294,7 +294,7 @@ await hp.getByText('Harper Helpdesk').waitFor();
 assert.equal(await hp.getByRole('link', { name: 'Settings' }).count(), 0);
 assert.equal(await hp.getByRole('link', { name: 'Printers' }).count(), 0);
 await hp.getByRole('link', { name: 'Jobs', exact: true }).click();
-await hp.locator('tr', { hasText: 'not-a-person' }).getByRole('button', { name: 'Re-run' }).waitFor();
+await hp.locator('tr', { hasText: 'not-a-person' }).getByRole('button', { name: 'Resend' }).waitFor();
 assert.equal(await hp.getByRole('link', { name: 'Open file' }).count(), 0, 'Helpdesk must not be offered scan files');
 await shot(hp, 'helpdesk-jobs-phone');
 await hp.goto(app + '/settings');
